@@ -1270,8 +1270,8 @@
       <i class="bi bi-graph-up"></i> <span>Analytics</span>
     </a>
     <div class="nav-section">Leads</div>
-    <a href="{{ url_for('marketing.filter_by_status', status='New') }}">
-      <i class="bi bi-star"></i> <span>New Leads</span>
+    <a href="{{ url_for('marketing.filter_by_status', status='Marketing') }}">
+      <i class="bi bi-megaphone"></i> <span>Marketing</span>
     </a>
     <a href="{{ url_for('marketing.assigned_leads') }}">
       <i class="bi bi-person-check"></i> <span>Assigned</span>
@@ -1340,13 +1340,13 @@
       </div>
       <div class="stat-card sc-new">
         <div class="stat-icon-wrap"><i class="bi bi-star-fill"></i></div>
-        <div class="stat-label">New Leads</div>
-        <div class="stat-num">{{ leads | selectattr('status', 'equalto', 'New') | list | length }}</div>
+        <div class="stat-label">Marketing</div>
+        <div class="stat-num">{{ leads | selectattr('status', 'in', ['Marketing', 'New']) | list | length }}</div>
         <div class="stat-sub">awaiting assignment</div>
       </div>
       <div class="stat-card sc-assigned">
         <div class="stat-icon-wrap"><i class="bi bi-person-check-fill"></i></div>
-        <div class="stat-label">Assigned</div>
+        <div class="stat-label">Converted</div>
         <div class="stat-num">{{ leads | selectattr('status', 'equalto', 'Assigned to Operations') | list | length }}</div>
         <div class="stat-sub">sent to operations</div>
       </div>
@@ -1376,7 +1376,7 @@
               <th>Assigned To</th>
               <th>Workflow</th>
               <th>Cross-Team Detail</th>
-              <th>Actions</th>
+              <th>Lead Status</th>
             </tr>
           </thead>
           <tbody>
@@ -1422,19 +1422,21 @@
                 </div>
               </td>
               <td>
-                {% if lead.status != 'Assigned to Operations' %}
-                <form method="POST" action="{{ url_for('marketing.assign_ops', lead_id=lead.id) }}" class="assign-form">
-                  <select name="operation_executive" class="mini-select" required>
-                    <option value="" disabled selected>Pick exec…</option>
-                    {% for emp in ops_employees %}
-                    <option value="{{ emp.id }}">{{ emp.name }}</option>
+                {% set marketing_status = 'Converted' if lead.status == 'Assigned to Operations' else (lead.status if lead.status in lead_status_options else 'Marketing') %}
+                <form method="POST" action="{{ url_for('marketing.update_lead_status', lead_id=lead.id) }}" class="assign-form">
+                  <select name="lead_status" class="mini-select lead-status-select" required>
+                    {% for option in lead_status_options %}
+                    <option value="{{ option }}" {% if marketing_status == option %}selected{% endif %}>{{ option }}</option>
                     {% endfor %}
                   </select>
-                  <button type="submit" class="mini-btn"><i class="bi bi-arrow-right"></i></button>
+                  <select name="operation_executive" class="mini-select ops-select" {% if marketing_status != 'Converted' %}style="display:none;"{% endif %}>
+                    <option value="" disabled {% if not lead.operation_executive %}selected{% endif %}>Pick ops...</option>
+                    {% for emp in ops_employees %}
+                    <option value="{{ emp.id }}" {% if lead.operation_executive == emp.id %}selected{% endif %}>{{ emp.name }}</option>
+                    {% endfor %}
+                  </select>
+                  <button type="submit" class="mini-btn"><i class="bi bi-check2"></i></button>
                 </form>
-                {% else %}
-                <span style="font-size: 11px; color: var(--green); font-weight: 600;"><i class="bi bi-check-circle-fill"></i> Done</span>
-                {% endif %}
               </td>
             </tr>
             {% endfor %}
@@ -1569,6 +1571,39 @@
           <label><i class="bi bi-envelope-paper"></i> Contact Email</label>
           <input type="email" name="contact_email" placeholder="person@company.com">
         </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label><i class="bi bi-list-check"></i> Lead Status</label>
+            <select name="lead_status" id="newLeadStatus" required>
+              {% for option in lead_status_options %}
+              <option value="{{ option }}" {% if option == "Marketing" %}selected{% endif %}>{{ option }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="form-group" id="newLeadOpsWrap" style="display:none;">
+            <label><i class="bi bi-person-check"></i> Operations Executive</label>
+            <select name="operation_executive" id="newLeadOpsSelect">
+              <option value="" disabled selected>Pick ops...</option>
+              {% for emp in ops_employees %}
+              <option value="{{ emp.id }}">{{ emp.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label><i class="bi bi-bank"></i> Govt Fee</label>
+            <input type="number" step="0.01" min="0" name="govt_fee" id="newGovtFee" placeholder="0.00">
+          </div>
+          <div class="form-group">
+            <label><i class="bi bi-briefcase"></i> Professional Fee</label>
+            <input type="number" step="0.01" min="0" name="professional_fee" id="newProfessionalFee" placeholder="0.00">
+          </div>
+        </div>
+        <div class="form-group">
+          <label><i class="bi bi-calculator"></i> Total Fee</label>
+          <input type="number" step="0.01" min="0" name="total_fee" id="newTotalFee" placeholder="0.00">
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
@@ -1626,6 +1661,46 @@
       setTimeout(() => flash.remove(), 300);
     });
   }, 5000);
+
+  document.querySelectorAll('.assign-form').forEach(form => {
+    const statusSelect = form.querySelector('.lead-status-select');
+    const opsSelect = form.querySelector('.ops-select');
+    if (!statusSelect || !opsSelect) return;
+    const syncOps = () => {
+      const needsOps = statusSelect.value === 'Converted';
+      opsSelect.style.display = needsOps ? '' : 'none';
+      opsSelect.required = needsOps;
+    };
+    statusSelect.addEventListener('change', syncOps);
+    syncOps();
+  });
+
+  const newLeadStatus = document.getElementById('newLeadStatus');
+  const newLeadOpsWrap = document.getElementById('newLeadOpsWrap');
+  const newLeadOpsSelect = document.getElementById('newLeadOpsSelect');
+  const newGovtFee = document.getElementById('newGovtFee');
+  const newProfessionalFee = document.getElementById('newProfessionalFee');
+  const newTotalFee = document.getElementById('newTotalFee');
+
+  const syncNewLeadOps = () => {
+    const needsOps = newLeadStatus && newLeadStatus.value === 'Converted';
+    if (!newLeadOpsWrap || !newLeadOpsSelect) return;
+    newLeadOpsWrap.style.display = needsOps ? '' : 'none';
+    newLeadOpsSelect.required = needsOps;
+  };
+
+  const calcTotalFee = () => {
+    const govt = parseFloat(newGovtFee?.value || '0') || 0;
+    const prof = parseFloat(newProfessionalFee?.value || '0') || 0;
+    if (newTotalFee) newTotalFee.value = (govt + prof).toFixed(2);
+  };
+
+  if (newLeadStatus) {
+    newLeadStatus.addEventListener('change', syncNewLeadOps);
+    syncNewLeadOps();
+  }
+  if (newGovtFee) newGovtFee.addEventListener('input', calcTotalFee);
+  if (newProfessionalFee) newProfessionalFee.addEventListener('input', calcTotalFee);
 </script>
 </body>
 </html>

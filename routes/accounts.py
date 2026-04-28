@@ -55,7 +55,14 @@ def _ensure_payment_invoice_columns():
         }
 
         for column_name, ddl in required_columns.items():
-            cursor.execute("SHOW COLUMNS FROM payments LIKE %s", (column_name,))
+            cursor.execute(
+                """
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_name = 'payments' AND column_name = %s
+                """,
+                (column_name,),
+            )
             if not cursor.fetchone():
                 cursor.execute(ddl)
         conn.commit()
@@ -186,16 +193,16 @@ def _save_payment_invoice(lead_id, gov_fee, professional_fee, gov_fee_received, 
                 updated_by
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURDATE(), %s)
-            ON DUPLICATE KEY UPDATE
-                gov_fee = VALUES(gov_fee),
-                professional_fee = VALUES(professional_fee),
-                total_amount = VALUES(total_amount),
-                gov_fee_received = VALUES(gov_fee_received),
-                professional_fee_received = VALUES(professional_fee_received),
-                govt_payment_status = VALUES(govt_payment_status),
-                professional_payment_status = VALUES(professional_payment_status),
-                payment_date = VALUES(payment_date),
-                updated_by = VALUES(updated_by)
+            ON CONFLICT (lead_id) DO UPDATE SET
+                gov_fee = EXCLUDED.gov_fee,
+                professional_fee = EXCLUDED.professional_fee,
+                total_amount = EXCLUDED.total_amount,
+                gov_fee_received = EXCLUDED.gov_fee_received,
+                professional_fee_received = EXCLUDED.professional_fee_received,
+                govt_payment_status = EXCLUDED.govt_payment_status,
+                professional_payment_status = EXCLUDED.professional_payment_status,
+                payment_date = EXCLUDED.payment_date,
+                updated_by = EXCLUDED.updated_by
             """,
             (
                 lead_id,

@@ -694,6 +694,7 @@ def create_employee():
             INSERT INTO employees 
             (name, email, phone, department, role)
             VALUES (%s, %s, %s, %s, %s)
+            RETURNING id
         """, (
             name,
             email or None,
@@ -702,7 +703,7 @@ def create_employee():
             role
         ))
 
-        employee_id = cur.lastrowid
+        employee_id = cur.fetchone()[0]
 
         # Create Login Account
         hashed_password = generate_password_hash(password)

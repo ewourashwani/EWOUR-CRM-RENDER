@@ -1,6 +1,6 @@
 flask==3.0.*
 flask-login==0.6.*
-mysql-connector-python
+psycopg2-binary
 werkzeug==3.*
 python-dotenv
 waitress

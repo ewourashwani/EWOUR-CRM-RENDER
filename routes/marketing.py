@@ -1,5 +1,6 @@
 import csv
 import io
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from flask import Blueprint, Response, render_template, request, redirect, url_for, flash, session
 from flask_login import login_required, current_user
@@ -16,6 +17,15 @@ from database import (
 )
 
 marketing_bp = Blueprint("marketing", __name__, url_prefix="/marketing")
+
+MARKETING_LEAD_STATUS_OPTIONS = ["Marketing", "Follow Up", "Rejected", "Converted"]
+MARKETING_STATUS_TO_DB = {
+    "Marketing": "Marketing",
+    "Follow Up": "Follow Up",
+    "Rejected": "Rejected",
+    "Converted": "Assigned to Operations",
+}
+TWOPLACES = Decimal("0.01")
 
 
 # ================================
@@ -48,6 +58,23 @@ def build_marketing_export():
     return buffer.getvalue()
 
 
+def _redirect_back(default_endpoint="marketing.marketing_leads"):
+    return redirect(request.referrer or url_for(default_endpoint))
+
+
+def _to_money(value):
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        amount = Decimal(text)
+    except (InvalidOperation, TypeError):
+        raise ValueError("Please enter valid fee values.")
+    if amount < 0:
+        raise ValueError("Fee values cannot be negative.")
+    return amount.quantize(TWOPLACES, rounding=ROUND_HALF_UP)
+
+
 # ================================
 # 📊 DASHBOARD
 # ================================
@@ -64,7 +91,8 @@ def dashboard():
     return render_template(
         "marketing/dashboard.html",
         leads=leads,
-        ops_employees=ops_employees
+        ops_employees=ops_employees,
+        lead_status_options=MARKETING_LEAD_STATUS_OPTIONS,
     )
 
 
@@ -84,7 +112,8 @@ def marketing_leads():
     return render_template(
         "marketing/all_leads.html",
         leads=leads,
-        ops_employees=ops_employees
+        ops_employees=ops_employees,
+        lead_status_options=MARKETING_LEAD_STATUS_OPTIONS,
     )
 
 
@@ -112,17 +141,49 @@ def create():
         return redirect(url_for("index"))
 
     try:
-        create_lead(
+        selected_status = request.form.get("lead_status", "Marketing").strip()
+        if selected_status not in MARKETING_STATUS_TO_DB:
+            selected_status = "Marketing"
+
+        govt_fee = _to_money(request.form.get("govt_fee"))
+        professional_fee = _to_money(request.form.get("professional_fee"))
+        total_fee = _to_money(request.form.get("total_fee"))
+
+        if govt_fee is not None or professional_fee is not None:
+            calculated_total = (govt_fee or Decimal("0.00")) + (professional_fee or Decimal("0.00"))
+            total_fee = (total_fee if total_fee is not None else calculated_total).quantize(TWOPLACES, rounding=ROUND_HALF_UP)
+
+        lead_id = create_lead(
             current_user.employee_id,
             request.form.get("company_name"),
             service=request.form.get("service"),
             email=request.form.get("email"),
             auth_person_name=request.form.get("contact_person"),
             auth_person_number=request.form.get("phone"),
-            auth_person_email=request.form.get("contact_email")
+            auth_person_email=request.form.get("contact_email"),
+            status="Marketing",
+            total_fee=float(total_fee) if total_fee is not None else None,
+            govt_fee=float(govt_fee) if govt_fee is not None else None,
+            professional_fee=float(professional_fee) if professional_fee is not None else None,
         )
 
-        flash("✅ Lead created successfully.", "success")
+        if selected_status == "Converted":
+            operation_executive = request.form.get("operation_executive")
+            if not operation_executive:
+                flash("Select an operations executive to create a converted lead.", "warning")
+                return redirect(url_for("marketing.marketing_leads"))
+            assign_to_operations(lead_id, int(operation_executive))
+            flash("✅ Lead created as Converted and assigned to operations.", "success")
+        elif selected_status in {"Follow Up", "Rejected"}:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("UPDATE leads SET status=%s WHERE id=%s", (MARKETING_STATUS_TO_DB[selected_status], lead_id))
+            conn.commit()
+            cur.close()
+            conn.close()
+            flash(f"✅ Lead created with status {selected_status}.", "success")
+        else:
+            flash("✅ Lead created successfully.", "success")
 
     except Exception as e:
         flash(f"❌ Error creating lead: {str(e)}", "danger")
@@ -140,16 +201,7 @@ def assign(lead_id):
     if not check_marketing_access():
         return redirect(url_for("index"))
 
-    try:
-        assign_to_operations(
-            lead_id,
-            request.form.get("operation_executive")
-        )
-
-        flash("🚀 Lead assigned to operations.", "success")
-
-    except Exception as e:
-        flash(f"❌ Error assigning lead: {str(e)}", "danger")
+    flash("Direct assign is disabled. Set lead status to Converted to send it to operations.", "warning")
 
     return redirect(url_for("marketing.marketing_leads"))  # better than hardcoded URL
 
@@ -176,7 +228,8 @@ def search():
     return render_template(
         "marketing/search_leads.html",
         leads=filtered,
-        ops_employees=get_employees_by_department("operations")
+        ops_employees=get_employees_by_department("operations"),
+        lead_status_options=MARKETING_LEAD_STATUS_OPTIONS,
     )
 
 
@@ -336,17 +389,73 @@ def filter_by_status(status):
         return redirect(url_for("index"))
 
     leads = get_department_dashboard("marketing", current_user.employee_id)
+    db_status = MARKETING_STATUS_TO_DB.get(status, status)
+    db_statuses = {"Marketing", "New"} if status == "Marketing" else {db_status}
 
     filtered = [
         lead for lead in leads
-        if lead.get("status") == status
+        if lead.get("status") in db_statuses
     ]
 
     return render_template(
         "marketing/filter_leads.html",
         leads=filtered,
-        ops_employees=get_employees_by_department("operations")
+        ops_employees=get_employees_by_department("operations"),
+        lead_status_options=MARKETING_LEAD_STATUS_OPTIONS,
+        current_status=status,
     )
+
+
+@marketing_bp.route("/status/<int:lead_id>", methods=["POST"])
+@login_required
+def update_lead_status(lead_id):
+
+    if not check_marketing_access():
+        return redirect(url_for("index"))
+
+    selected_status = request.form.get("lead_status", "").strip()
+    if selected_status not in MARKETING_STATUS_TO_DB:
+        flash("Please select a valid lead status.", "warning")
+        return _redirect_back()
+
+    conn = None
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor(dictionary=True)
+        cur.execute(
+            "SELECT id FROM leads WHERE id=%s AND marketing_executive=%s",
+            (lead_id, current_user.employee_id),
+        )
+        if not cur.fetchone():
+            flash("Lead not found or not owned by you.", "danger")
+            return _redirect_back()
+
+        if selected_status == "Converted":
+            operation_executive = request.form.get("operation_executive")
+            if not operation_executive:
+                flash("Select an operations executive before converting the lead.", "warning")
+                return _redirect_back()
+            cur.close()
+            conn.close()
+            conn = None
+            assign_to_operations(lead_id, int(operation_executive))
+            flash("Lead converted and assigned to operations.", "success")
+        else:
+            cur.execute(
+                "UPDATE leads SET status=%s WHERE id=%s",
+                (MARKETING_STATUS_TO_DB[selected_status], lead_id),
+            )
+            conn.commit()
+            flash(f"Lead status updated to {selected_status}.", "success")
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        flash(f"Error updating lead status: {str(e)}", "danger")
+    finally:
+        if conn:
+            conn.close()
+
+    return _redirect_back()
 
 
 @marketing_bp.route("/assigned-leads")
@@ -382,7 +491,7 @@ def analytics():
 
     total = len(leads)
     assigned = len([l for l in leads if l["status"] == "Assigned to Operations"])
-    new = len([l for l in leads if l["status"] == "New"])
+    new = len([l for l in leads if l["status"] in {"Marketing", "New"}])
 
     return render_template(
         "marketing/analytics.html",
@@ -397,18 +506,8 @@ def assign_ops(lead_id):
     if not check_marketing_access():
         return redirect(url_for("index"))
 
-    try:
-        operation_executive_id = int(request.form.get("operation_executive"))
-        assign_to_operations(
-            lead_id,
-            operation_executive_id
-        )
-
-        flash("🚀 Lead assigned to operations.", "success")
-        return redirect(url_for("marketing.marketing_leads"))
-    except Exception as e:
-        flash(f"❌ Error assigning lead: {str(e)}", "danger")
-        return redirect(url_for("marketing.marketing_leads"))
+    flash("Direct assign is disabled. Use Converted status to assign the lead to operations.", "warning")
+    return _redirect_back()
 
 
 # =========================

@@ -1330,8 +1330,8 @@
       <i class="bi bi-graph-up"></i> <span>Analytics</span>
     </a>
     <div class="nav-section">Leads</div>
-    <a href="{{ url_for('marketing.filter_by_status', status='New') }}">
-      <i class="bi bi-star"></i> <span>New Leads</span>
+    <a href="{{ url_for('marketing.filter_by_status', status='Marketing') }}">
+      <i class="bi bi-megaphone"></i> <span>Marketing</span>
     </a>
     <a href="{{ url_for('marketing.assigned_leads') }}">
       <i class="bi bi-person-check"></i> <span>Assigned</span>
@@ -1393,8 +1393,13 @@
     <div class="toolbar">
       <div class="filter-pills">
         <span class="pill active" onclick="filterPill('all',this)"><i class="bi bi-grid-3x3"></i> All (<span id="count-all">0</span>)</span>
-        <span class="pill" onclick="filterPill('new',this)"><i class="bi bi-star-fill"></i> New (<span id="count-new">0</span>)</span>
-        <span class="pill" onclick="filterPill('assigned',this)"><i class="bi bi-person-check-fill"></i> Assigned (<span id="count-assigned">0</span>)</span>
+        <span class="pill" onclick="filterPill('marketing',this)"><i class="bi bi-megaphone"></i> Marketing (<span id="count-marketing">0</span>)</span>
+        <span class="pill" onclick="filterPill('follow up',this)"><i class="bi bi-telephone-outbound"></i> Follow Up (<span id="count-follow-up">0</span>)</span>
+        <span class="pill" onclick="filterPill('rejected',this)"><i class="bi bi-x-circle"></i> Rejected (<span id="count-rejected">0</span>)</span>
+        <span class="pill" onclick="filterPill('converted',this)"><i class="bi bi-person-check-fill"></i> Converted (<span id="count-converted">0</span>)</span>
+        <span class="pill" onclick="filterPill('pending',this)"><i class="bi bi-hourglass-split"></i> File Pending (<span id="count-file-pending">0</span>)</span>
+        <span class="pill" onclick="filterPill('done',this)"><i class="bi bi-folder-check"></i> File Done (<span id="count-file-done">0</span>)</span>
+        <span class="pill" onclick="filterPill('failed',this)"><i class="bi bi-folder-x"></i> File Failed (<span id="count-file-failed">0</span>)</span>
       </div>
       <div class="search-wrap">
         <i class="bi bi-search"></i>
@@ -1417,15 +1422,16 @@
               <th>Operations Remark</th>
               <th>Accounts Update</th>
               <th>Pending / Update</th>
-              <th>Assigned To</th>
+              <th>Lead Status</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody id="leads-tbody">
             {% if leads %}
               {% for lead in leads %}
-              {% set s = (lead.status or 'new') | lower %}
-              <tr data-status="{{ s }}" data-search="{{ (lead.company_name or '') | lower }} {{ (lead.service or '') | lower }} {{ (lead.auth_person_name or '') | lower }} {{ (lead.auth_person_email or '') | lower }}">
+              {% set marketing_status = 'Converted' if lead.status == 'Assigned to Operations' else (lead.status if lead.status in lead_status_options else 'Marketing') %}
+              {% set s = marketing_status | lower %}
+              <tr data-status="{{ s }}" data-file-status="{{ (lead.file_status or 'marketing') | lower }}" data-search="{{ (lead.company_name or '') | lower }} {{ (lead.service or '') | lower }} {{ (lead.auth_person_name or '') | lower }} {{ (lead.auth_person_email or '') | lower }}">
                 <td style="color: var(--muted2); font-size: 12px;">{{ loop.index }}</td>
                 <td>
                   <div class="company-cell">
@@ -1475,14 +1481,19 @@
                   <div class="p-detail"><i class="bi bi-clock-history"></i> {{ lead.last_updated_at_display or '—' }}</div>
                 </td>
                 <td>
-                  <form method="POST" action="{{ url_for('marketing.assign_ops', lead_id=lead.id) }}" class="assign-form">
-                    <select name="operation_executive" class="mini-select" required>
-                      <option value="" disabled {% if not lead.assigned_to %}selected{% endif %}>Pick executive...</option>
-                      {% for emp in ops_employees %}
-                      <option value="{{ emp.id }}" {% if lead.assigned_to == emp.id %}selected{% endif %}>{{ emp.name }}</option>
+                  <form method="POST" action="{{ url_for('marketing.update_lead_status', lead_id=lead.id) }}" class="assign-form status-form">
+                    <select name="lead_status" class="mini-select lead-status-select" required>
+                      {% for option in lead_status_options %}
+                      <option value="{{ option }}" {% if marketing_status == option %}selected{% endif %}>{{ option }}</option>
                       {% endfor %}
                     </select>
-                    <button type="submit" class="mini-btn"><i class="bi bi-arrow-right"></i></button>
+                    <select name="operation_executive" class="mini-select ops-select" {% if marketing_status != 'Converted' %}style="display:none;"{% endif %}>
+                      <option value="" disabled {% if not lead.operation_executive %}selected{% endif %}>Pick ops...</option>
+                      {% for emp in ops_employees %}
+                      <option value="{{ emp.id }}" {% if lead.operation_executive == emp.id %}selected{% endif %}>{{ emp.name }}</option>
+                      {% endfor %}
+                    </select>
+                    <button type="submit" class="mini-btn"><i class="bi bi-check2"></i></button>
                   </form>
                 </td>
                 <td>
@@ -1567,6 +1578,39 @@
           <label>Contact Email</label>
           <input type="email" name="contact_email" placeholder="person@company.com"/>
         </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Lead Status</label>
+            <select name="lead_status" id="newLeadStatus" required>
+              {% for option in lead_status_options %}
+              <option value="{{ option }}" {% if option == "Marketing" %}selected{% endif %}>{{ option }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="form-group" id="newLeadOpsWrap" style="display:none;">
+            <label>Operations Executive</label>
+            <select name="operation_executive" id="newLeadOpsSelect">
+              <option value="" disabled selected>Pick ops...</option>
+              {% for emp in ops_employees %}
+              <option value="{{ emp.id }}">{{ emp.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Govt Fee</label>
+            <input type="number" step="0.01" min="0" name="govt_fee" id="newGovtFee" placeholder="0.00"/>
+          </div>
+          <div class="form-group">
+            <label>Professional Fee</label>
+            <input type="number" step="0.01" min="0" name="professional_fee" id="newProfessionalFee" placeholder="0.00"/>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Total Fee</label>
+          <input type="number" step="0.01" min="0" name="total_fee" id="newTotalFee" placeholder="0.00"/>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="document.getElementById('quick-modal').style.display='none'">Cancel</button>
@@ -1605,17 +1649,41 @@
   // Count badges on load
   window.addEventListener('DOMContentLoaded', () => {
     const rows = document.querySelectorAll('#leads-tbody tr[data-status]');
-    let all = 0, newCount = 0, assigned = 0;
+    let all = 0, marketing = 0, followUp = 0, rejected = 0, converted = 0;
+    let filePending = 0, fileDone = 0, fileFailed = 0;
     rows.forEach(r => {
       all++;
       const s = r.dataset.status;
-      if (s.includes('new')) newCount++;
-      if (s.includes('assigned')) assigned++;
+      const fs = r.dataset.fileStatus;
+      if (s === 'marketing') marketing++;
+      if (s === 'follow up') followUp++;
+      if (s === 'rejected') rejected++;
+      if (s === 'converted') converted++;
+      if (fs === 'pending') filePending++;
+      if (fs === 'done') fileDone++;
+      if (fs === 'failed') fileFailed++;
     });
     document.getElementById('count-all').textContent = all;
-    document.getElementById('count-new').textContent = newCount;
-    document.getElementById('count-assigned').textContent = assigned;
+    document.getElementById('count-marketing').textContent = marketing;
+    document.getElementById('count-follow-up').textContent = followUp;
+    document.getElementById('count-rejected').textContent = rejected;
+    document.getElementById('count-converted').textContent = converted;
+    document.getElementById('count-file-pending').textContent = filePending;
+    document.getElementById('count-file-done').textContent = fileDone;
+    document.getElementById('count-file-failed').textContent = fileFailed;
     document.getElementById('footer-count').textContent = all + ' showing';
+
+    document.querySelectorAll('.status-form').forEach(form => {
+      const statusSelect = form.querySelector('.lead-status-select');
+      const opsSelect = form.querySelector('.ops-select');
+      const syncOps = () => {
+        const needsOps = statusSelect.value === 'Converted';
+        opsSelect.style.display = needsOps ? '' : 'none';
+        opsSelect.required = needsOps;
+      };
+      statusSelect.addEventListener('change', syncOps);
+      syncOps();
+    });
   });
 
   let currentFilter = 'all';
@@ -1625,7 +1693,7 @@
     const rows = document.querySelectorAll('#leads-tbody tr[data-status]');
     let vis = 0;
     rows.forEach(r => {
-      const statusMatch = currentFilter === 'all' || r.dataset.status.includes(currentFilter);
+      const statusMatch = currentFilter === 'all' || r.dataset.status === currentFilter || r.dataset.fileStatus === currentFilter;
       const searchMatch = !currentSearch || r.dataset.search.includes(currentSearch.toLowerCase());
       const show = statusMatch && searchMatch;
       r.style.display = show ? '' : 'none';
@@ -1650,6 +1718,33 @@
   document.getElementById('quick-modal').addEventListener('click', function(e) {
     if (e.target === this) this.style.display = 'none';
   });
+
+  const newLeadStatus = document.getElementById('newLeadStatus');
+  const newLeadOpsWrap = document.getElementById('newLeadOpsWrap');
+  const newLeadOpsSelect = document.getElementById('newLeadOpsSelect');
+  const newGovtFee = document.getElementById('newGovtFee');
+  const newProfessionalFee = document.getElementById('newProfessionalFee');
+  const newTotalFee = document.getElementById('newTotalFee');
+
+  const syncNewLeadOps = () => {
+    const needsOps = newLeadStatus && newLeadStatus.value === 'Converted';
+    if (!newLeadOpsWrap || !newLeadOpsSelect) return;
+    newLeadOpsWrap.style.display = needsOps ? '' : 'none';
+    newLeadOpsSelect.required = needsOps;
+  };
+
+  const calcTotalFee = () => {
+    const govt = parseFloat(newGovtFee?.value || '0') || 0;
+    const prof = parseFloat(newProfessionalFee?.value || '0') || 0;
+    if (newTotalFee) newTotalFee.value = (govt + prof).toFixed(2);
+  };
+
+  if (newLeadStatus) {
+    newLeadStatus.addEventListener('change', syncNewLeadOps);
+    syncNewLeadOps();
+  }
+  if (newGovtFee) newGovtFee.addEventListener('input', calcTotalFee);
+  if (newProfessionalFee) newProfessionalFee.addEventListener('input', calcTotalFee);
 
   // Auto-dismiss flash messages
   setTimeout(() => {

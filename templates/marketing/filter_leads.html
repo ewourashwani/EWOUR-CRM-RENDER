@@ -1038,8 +1038,8 @@
       <i class="bi bi-graph-up"></i> <span>Analytics</span>
     </a>
     <div class="nav-section">Leads</div>
-    <a href="{{ url_for('marketing.filter_by_status', status='New') }}" {% if request.view_args.get('status') == 'New' %}class="active"{% endif %}>
-      <i class="bi bi-star"></i> <span>New Leads</span>
+    <a href="{{ url_for('marketing.filter_by_status', status='Marketing') }}" {% if current_status == 'Marketing' %}class="active"{% endif %}>
+      <i class="bi bi-megaphone"></i> <span>Marketing</span>
     </a>
     <a href="{{ url_for('marketing.assigned_leads') }}" {% if request.endpoint == 'marketing.assigned_leads' %}class="active"{% endif %}>
       <i class="bi bi-person-check"></i> <span>Assigned</span>
@@ -1102,11 +1102,17 @@
         <a href="{{ url_for('marketing.marketing_leads') }}" class="sl-link all">
           <i class="bi bi-grid-3x3"></i> All Leads
         </a>
-        <a href="{{ url_for('marketing.filter_by_status', status='New') }}" class="sl-link new">
-          <i class="bi bi-star-fill"></i> New
+        <a href="{{ url_for('marketing.filter_by_status', status='Marketing') }}" class="sl-link new">
+          <i class="bi bi-megaphone"></i> Marketing
         </a>
-        <a href="{{ url_for('marketing.assigned_leads') }}" class="sl-link assigned">
-          <i class="bi bi-person-check-fill"></i> Assigned
+        <a href="{{ url_for('marketing.filter_by_status', status='Follow Up') }}" class="sl-link new">
+          <i class="bi bi-telephone-outbound"></i> Follow Up
+        </a>
+        <a href="{{ url_for('marketing.filter_by_status', status='Rejected') }}" class="sl-link new">
+          <i class="bi bi-x-circle"></i> Rejected
+        </a>
+        <a href="{{ url_for('marketing.filter_by_status', status='Converted') }}" class="sl-link assigned">
+          <i class="bi bi-person-check-fill"></i> Converted
         </a>
       </div>
     </div>
