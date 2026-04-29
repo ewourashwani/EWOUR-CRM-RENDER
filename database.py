@@ -1757,8 +1757,7 @@ def ensure_attendance_records_for_date(target_date: str, marked_by: int = None):
             cur2.execute("""
                 INSERT INTO attendance (employee_id, date, status, marked_by)
                 VALUES (%s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                status = status
+                ON CONFLICT (employee_id, date) DO NOTHING
             """, (employee["id"], target_date, "absent", marked_by))
 
         conn.commit()

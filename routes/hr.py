@@ -102,11 +102,7 @@ def calculate_working_hours(date_str, check_in, check_out):
     if effective_end <= start:
         raise ValueError("Check-out must be after check-in")
 
-    hours = (effective_end - start).total_seconds() / 3600
-    total_minutes = int(round(hours * 60))
-    hh = total_minutes // 60
-    mm = total_minutes % 60
-    return f"{hh:02d}:{mm:02d}"
+    return round((effective_end - start).total_seconds() / 3600, 2)
 
 
 def calculate_attendance_status(check_in, fallback="absent"):
