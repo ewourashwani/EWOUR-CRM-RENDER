@@ -606,7 +606,7 @@ def employees_list():
                 END AS has_login,
                 CASE
                     WHEN u.id IS NULL THEN 'No Login'
-                    WHEN COALESCE(u.is_active, 1) = 1 THEN 'Active'
+                    WHEN COALESCE(u.is_active, TRUE) = TRUE THEN 'Active'
                     ELSE 'Inactive'
                 END AS account_status
             FROM employees e
@@ -694,7 +694,6 @@ def create_employee():
             INSERT INTO employees 
             (name, email, phone, department, role)
             VALUES (%s, %s, %s, %s, %s)
-            RETURNING id
         """, (
             name,
             email or None,
@@ -703,7 +702,7 @@ def create_employee():
             role
         ))
 
-        employee_id = cur.fetchone()[0]
+        employee_id = cur.lastrowid
 
         # Create Login Account
         hashed_password = generate_password_hash(password)

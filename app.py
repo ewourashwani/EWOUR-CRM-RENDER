@@ -9,6 +9,7 @@ from routes.marketing import marketing_bp
 from routes.operation import operations_bp
 from routes.accounts import accounts_bp
 from routes.employee import employee_bp
+from routes.ai_agent import ai_agent_bp
 import os
 from database import create_tables, create_default_admin
 from dotenv import load_dotenv
@@ -44,7 +45,7 @@ def load_user(user_id):
 
     cur.execute("""
     SELECT u.id, u.username, u.role, u.department, u.employee_id, u.theme,
-           COALESCE(u.is_active, 1) AS is_active, e.name
+           COALESCE(u.is_active, TRUE) AS is_active, e.name
     FROM users u
     LEFT JOIN employees e ON e.id = u.employee_id
     WHERE u.id=%s
@@ -108,6 +109,7 @@ app.register_blueprint(marketing_bp) # marketing_bp can be registered after auth
 app.register_blueprint(operations_bp) # operations_bp can be registered after auth and admin, as it relies on authentication but not necessarily admin privileges
 app.register_blueprint(accounts_bp) # accounts_bp can be registered after auth and admin, as it relies on authentication but not necessarily admin privileges
 app.register_blueprint(employee_bp) # employee_bp can be registered after auth and admin, as it relies on authentication but not necessarily admin privileges
+app.register_blueprint(ai_agent_bp)
 app.register_blueprint(hr_bp) # hr_bp can be registered after auth and admin, as it relies on authentication but not necessarily admin privileges
 
 
@@ -140,5 +142,5 @@ if __name__ == "__main__":
     app.run(
         debug=os.environ.get("FLASK_DEBUG", "false").lower() == "true",
         host=os.environ.get("APP_HOST", "0.0.0.0"),
-        port=int(os.environ.get("PORT", os.environ.get("APP_PORT", "5000"))),
+        port=int(os.environ.get("APP_PORT", "5000")),
     )

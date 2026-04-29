@@ -1,6 +1,6 @@
 # 🚀 Flask CRM System
 
-A role-based **Customer Relationship Management (CRM)** web application built using **Flask**, **MySQL**, and **Bootstrap**.  
+A role-based **Customer Relationship Management (CRM)** web application built using **Flask**, **PostgreSQL**, and **Bootstrap**.  
 This system helps manage leads across **Marketing**, **Operations**, **Accounts**, and **HR** teams with admin-level control.
 
 ---
@@ -80,7 +80,7 @@ This system helps manage leads across **Marketing**, **Operations**, **Accounts*
 - Jinja2
 
 **Database**
-- MySQL
+- PostgreSQL
 
 ---
 

@@ -6,12 +6,12 @@ This project can be run for your organization on one Windows PC inside the same 
 
 - One Windows PC that stays ON
 - Python 3.11+ installed
-- MySQL Server installed
+- PostgreSQL installed
 - All users connected to the same office Wi-Fi or LAN
 
 ## 1. Create the database
 
-Open MySQL and create the database:
+Open PostgreSQL and create the database:
 
 ```sql
 CREATE DATABASE crm_db;
@@ -24,9 +24,9 @@ Copy `.env.example` to `.env` and update the values:
 ```env
 SECRET_KEY=put-a-long-random-secret-here
 DB_HOST=localhost
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=your-mysql-password
+DB_PORT=5432
+DB_USER=postgres
+DB_PASSWORD=your-postgres-password
 DB_NAME=crm_db
 APP_HOST=0.0.0.0
 APP_PORT=5000
@@ -79,17 +79,18 @@ Allow inbound TCP port `5000` in Windows Defender Firewall so other office devic
 ## 7. Make it more stable
 
 - Give the server PC a static local IP in your router
-- Keep MySQL set to start automatically
+- Keep PostgreSQL set to start automatically
 - Keep the CRM PC plugged in and sleep disabled
-- Use a strong MySQL password
+- Use a strong PostgreSQL password
 - Keep `FLASK_DEBUG=false`
 
 ## Recommended next step
 
-For better reliability on Windows, run the app with Waitress instead of the Flask development server:
+For better reliability on Windows, you can install Waitress and run it instead of the Flask development server:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
+pip install waitress
 python -m waitress --host=0.0.0.0 --port=5000 app:app
 ```
 

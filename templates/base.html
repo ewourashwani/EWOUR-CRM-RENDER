@@ -265,6 +265,7 @@
       opacity: 1;
     }
   </style>
+  {% block extra_head %}{% endblock %}
 </head>
 <body>
 <div class="app-shell">
@@ -600,6 +601,8 @@
     showToast('Attendance data exported successfully!', 'success');
   };
 </script>
+
+{% include "ai_agent/popup_bot.html" %}
 
 <!-- Add CSRF Token Meta Tag -->
 <meta name="csrf-token" content="{{ csrf_token() if csrf_token else '' }}">

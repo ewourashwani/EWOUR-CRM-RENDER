@@ -878,6 +878,7 @@
     });
   </script>
   <meta name="csrf-token" content="{{ csrf_token() if csrf_token else '' }}">
+  {% include "ai_agent/popup_bot.html" %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -8,6 +8,7 @@ EWOUR_CRM.url/
 LOCAL_DEVELOPMENT.MD/
 migrate_accounts_executive.py/
 migrate_db.py/
+debuglog.txt
 debuglog.txt/
 __pycache__/
 
@@ -19,6 +20,7 @@ __pycache__/
 venv/
 env/
 ENV/
+my_env/
 crmenv/
 virtualenv/
 
@@ -28,6 +30,7 @@ virtualenv/
 .env
 .env.*
 *.env
+!.env.example
 
 # =========================
 # Database files

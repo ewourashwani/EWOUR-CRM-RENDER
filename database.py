@@ -1,5 +1,8 @@
+import re
+from urllib.parse import unquote, urlparse
+
 import psycopg2
-from psycopg2 import Error
+from psycopg2 import OperationalError
 from psycopg2.extras import RealDictCursor
 from datetime import datetime
 from calendar import monthrange
@@ -12,10 +15,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # =========================================================
-# DATABASE CONFIGURATION
+# PostgreSQL CONFIGURATION
 # =========================================================
-DATABASE_URL = os.environ.get("DATABASE_URL")
-PG_CONFIG = {
+DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
+POSTGRES_CONFIG = {
     "host": os.environ.get("DB_HOST", "localhost"),
     "user": os.environ.get("DB_USER", "postgres"),
     "password": os.environ.get("DB_PASSWORD", ""),
@@ -27,52 +30,161 @@ PG_CONFIG = {
 # HELPER FUNCTIONS
 # =========================================================
 
-class DBConnection:
-    """Thin connection wrapper that keeps MySQL-like cursor(dictionary=True) compatibility."""
+def _connection_kwargs():
+    if not DATABASE_URL:
+        return POSTGRES_CONFIG
 
+    parsed = urlparse(DATABASE_URL)
+    return {
+        "host": parsed.hostname,
+        "user": unquote(parsed.username or ""),
+        "password": unquote(parsed.password or ""),
+        "dbname": unquote(parsed.path.lstrip("/")),
+        "port": parsed.port or 5432,
+    }
+
+
+def _translate_mysql_sql(query: str) -> str:
+    """Translate the small MySQL SQL subset used by this app to PostgreSQL."""
+    translated = query
+    translated = re.sub(r"\bCURDATE\(\)", "CURRENT_DATE", translated, flags=re.IGNORECASE)
+    translated = re.sub(
+        r"DATE\(\s*COALESCE\(([^,]+),\s*([^)]+)\)\s*\)",
+        r"COALESCE(\1, \2::date)",
+        translated,
+        flags=re.IGNORECASE,
+    )
+    translated = re.sub(
+        r"\bMONTH\(([^)]+)\)",
+        r"EXTRACT(MONTH FROM \1)",
+        translated,
+        flags=re.IGNORECASE,
+    )
+    translated = re.sub(
+        r"\bYEAR\(([^)]+)\)",
+        r"EXTRACT(YEAR FROM \1)",
+        translated,
+        flags=re.IGNORECASE,
+    )
+    translated = re.sub(r"\bTINYINT\(1\)\b", "BOOLEAN", translated, flags=re.IGNORECASE)
+    translated = re.sub(r"\bVALUES\((\w+)\)", r"EXCLUDED.\1", translated, flags=re.IGNORECASE)
+
+    upsert_targets = {
+        "payments": "(lead_id)",
+        "attendance": "(employee_id, date)",
+        "employee_salary_settings": "(employee_id)",
+        "holidays": "(holiday_date)",
+    }
+    match = re.search(r"INSERT\s+INTO\s+(\w+)", translated, flags=re.IGNORECASE)
+    if match and re.search(r"ON\s+DUPLICATE\s+KEY\s+UPDATE", translated, flags=re.IGNORECASE):
+        table = match.group(1).lower()
+        target = upsert_targets.get(table)
+        if target:
+            translated = re.sub(
+                r"ON\s+DUPLICATE\s+KEY\s+UPDATE",
+                f"ON CONFLICT {target} DO UPDATE SET",
+                translated,
+                flags=re.IGNORECASE,
+            )
+            translated = re.sub(
+                r"DO UPDATE SET\s+lead_id\s*=\s*lead_id",
+                "DO NOTHING",
+                translated,
+                flags=re.IGNORECASE,
+            )
+
+    if match and not re.search(r"\bRETURNING\b", translated, flags=re.IGNORECASE):
+        table = match.group(1).lower()
+        if table in {"employees", "users", "leads", "operations", "payments", "operation_remarks", "attendance", "leave_requests", "employee_salary_settings", "holidays"}:
+            translated = translated.rstrip().rstrip(";") + " RETURNING id"
+
+    return translated
+
+
+class PostgresCursor:
+    def __init__(self, cursor):
+        self._cursor = cursor
+        self.lastrowid = None
+
+    def execute(self, query, params=None):
+        stripped = query.strip()
+        show_columns = re.match(
+            r"SHOW\s+COLUMNS\s+FROM\s+(\w+)\s+LIKE\s+%s",
+            stripped,
+            flags=re.IGNORECASE,
+        )
+        if show_columns:
+            table = show_columns.group(1)
+            self._cursor.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = %s
+                  AND column_name = %s
+                """,
+                (table, params[0]),
+            )
+            self.lastrowid = None
+            return None
+
+        translated = _translate_mysql_sql(query)
+        self._cursor.execute(translated, params)
+        self.lastrowid = None
+        if re.match(r"\s*INSERT\b", translated, flags=re.IGNORECASE) and self._cursor.description:
+            row = self._cursor.fetchone()
+            if row is not None:
+                self.lastrowid = row["id"] if isinstance(row, dict) else row[0]
+        return None
+
+    def fetchone(self):
+        return self._cursor.fetchone()
+
+    def fetchall(self):
+        return self._cursor.fetchall()
+
+    def close(self):
+        self._cursor.close()
+
+    @property
+    def column_names(self):
+        return [description.name for description in self._cursor.description or []]
+
+    @property
+    def rowcount(self):
+        return self._cursor.rowcount
+
+
+class PostgresConnection:
     def __init__(self, connection):
         self._connection = connection
 
     def cursor(self, dictionary=False):
-        if dictionary:
-            return self._connection.cursor(cursor_factory=RealDictCursor)
-        return self._connection.cursor()
+        factory = RealDictCursor if dictionary else None
+        return PostgresCursor(self._connection.cursor(cursor_factory=factory))
 
     def commit(self):
-        return self._connection.commit()
+        self._connection.commit()
 
     def rollback(self):
-        return self._connection.rollback()
+        self._connection.rollback()
 
     def close(self):
-        return self._connection.close()
-
-    def __getattr__(self, item):
-        return getattr(self._connection, item)
+        self._connection.close()
 
 
 def get_db_connection():
     """Create and return a PostgreSQL database connection."""
     try:
-        if DATABASE_URL:
-            conn = psycopg2.connect(DATABASE_URL)
-        else:
-            conn = psycopg2.connect(**PG_CONFIG)
-        return DBConnection(conn)
-    except Error as e:
+        return PostgresConnection(psycopg2.connect(**_connection_kwargs()))
+    except OperationalError as e:
         raise RuntimeError(f"Database connection failed: {e}")
 
 
 def fetchall_dict(cursor) -> List[Dict]:
     """Convert cursor results to list of dictionaries."""
-    rows = cursor.fetchall()
-    if not rows:
-        return []
-    first = rows[0]
-    if isinstance(first, dict):
-        return rows
-    columns = [desc[0] for desc in cursor.description]
-    return [dict(zip(columns, row)) for row in rows]
+    columns = cursor.column_names
+    return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
 
 LEAD_PAYMENT_SELECT = """
@@ -338,33 +450,6 @@ def create_tables():
     conn = get_db_connection()
     cur = conn.cursor()
 
-    # Compatibility helpers for legacy SQL already used in this codebase.
-    cur.execute('''
-        CREATE OR REPLACE FUNCTION month(input_date DATE) RETURNS INT AS $$
-        SELECT EXTRACT(MONTH FROM input_date)::INT;
-        $$ LANGUAGE SQL IMMUTABLE;
-    ''')
-    cur.execute('''
-        CREATE OR REPLACE FUNCTION month(input_ts TIMESTAMP) RETURNS INT AS $$
-        SELECT EXTRACT(MONTH FROM input_ts)::INT;
-        $$ LANGUAGE SQL IMMUTABLE;
-    ''')
-    cur.execute('''
-        CREATE OR REPLACE FUNCTION year(input_date DATE) RETURNS INT AS $$
-        SELECT EXTRACT(YEAR FROM input_date)::INT;
-        $$ LANGUAGE SQL IMMUTABLE;
-    ''')
-    cur.execute('''
-        CREATE OR REPLACE FUNCTION year(input_ts TIMESTAMP) RETURNS INT AS $$
-        SELECT EXTRACT(YEAR FROM input_ts)::INT;
-        $$ LANGUAGE SQL IMMUTABLE;
-    ''')
-    cur.execute('''
-        CREATE OR REPLACE FUNCTION curdate() RETURNS DATE AS $$
-        SELECT CURRENT_DATE;
-        $$ LANGUAGE SQL STABLE;
-    ''')
-
     cur.execute('''
         CREATE TABLE IF NOT EXISTS employees (
             id SERIAL PRIMARY KEY,
@@ -385,6 +470,7 @@ def create_tables():
             role VARCHAR(50),
             employee_id INT,
             theme VARCHAR(10) DEFAULT 'light',
+            is_active BOOLEAN DEFAULT TRUE,
             FOREIGN KEY(employee_id) REFERENCES employees(id)
         )
     ''')
@@ -435,6 +521,10 @@ def create_tables():
             total_amount DECIMAL(10,2),
             govt_amount DECIMAL(10,2),
             professional_amount DECIMAL(10,2),
+            gov_fee DECIMAL(10,2) DEFAULT 0.00,
+            professional_fee DECIMAL(10,2) DEFAULT 0.00,
+            gov_fee_received DECIMAL(10,2) DEFAULT 0.00,
+            professional_fee_received DECIMAL(10,2) DEFAULT 0.00,
             payment_date DATE,
             remarks TEXT,
             account_executive INT,
@@ -464,7 +554,7 @@ def create_tables():
             id SERIAL PRIMARY KEY,
             employee_id INT,
             date DATE,
-            status VARCHAR(20) DEFAULT 'present' CHECK (status IN ('present', 'absent', 'late', 'half_day')),
+            status VARCHAR(20) DEFAULT 'present',
             check_in_time TIME,
             check_out_time TIME,
             working_hours DECIMAL(4,2),
@@ -482,12 +572,12 @@ def create_tables():
         CREATE TABLE IF NOT EXISTS leave_requests (
             id SERIAL PRIMARY KEY,
             employee_id INT,
-            leave_type VARCHAR(20) DEFAULT 'casual' CHECK (leave_type IN ('casual', 'sick', 'annual', 'maternity', 'paternity', 'emergency')),
+            leave_type VARCHAR(20) DEFAULT 'casual',
             start_date DATE,
             end_date DATE,
             total_days INT,
             reason TEXT,
-            status VARCHAR(20) DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+            status VARCHAR(20) DEFAULT 'pending',
             applied_on TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             approved_by INT,
             approved_on TIMESTAMP NULL,
@@ -530,18 +620,21 @@ def create_tables():
         cur.execute("ALTER TABLE users ADD COLUMN theme VARCHAR(10) DEFAULT 'light'")
         conn.commit()
     except:
+        conn.rollback()
         pass  # Column already exists
 
     try:
         cur.execute("ALTER TABLE users ADD COLUMN is_active BOOLEAN DEFAULT TRUE")
         conn.commit()
     except:
+        conn.rollback()
         pass  # Column already exists
 
     try:
         cur.execute("ALTER TABLE users ADD COLUMN department VARCHAR(100)")
         conn.commit()
     except:
+        conn.rollback()
         pass  # Column already exists
 
     try:
@@ -555,78 +648,91 @@ def create_tables():
         """)
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN total_amount DECIMAL(10,2)")
         conn.commit()
     except:
+        conn.rollback()
         pass  # Column already exists
     
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN remarks TEXT")
         conn.commit()
     except:
+        conn.rollback()
         pass  # Column already exists
 
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN gov_fee DECIMAL(10,2) DEFAULT 0.00")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN professional_fee DECIMAL(10,2) DEFAULT 0.00")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN gov_fee_received DECIMAL(10,2) DEFAULT 0.00")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN professional_fee_received DECIMAL(10,2) DEFAULT 0.00")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE operations ADD COLUMN updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE operations ADD COLUMN updated_by INT")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE operations ADD CONSTRAINT fk_operations_updated_by FOREIGN KEY (updated_by) REFERENCES employees(id)")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE payments ADD COLUMN updated_by INT")
         conn.commit()
     except:
+        conn.rollback()
         pass
 
     try:
         cur.execute("ALTER TABLE payments ADD CONSTRAINT fk_payments_updated_by FOREIGN KEY (updated_by) REFERENCES employees(id)")
         conn.commit()
     except:
+        conn.rollback()
         pass
     
     cur.close()
@@ -684,7 +790,6 @@ def create_lead(marketing_exec_id: int, company_name: str, **kwargs) -> int:
             marketing_executive, company_name, date, email,
             auth_person_name, auth_person_number, auth_person_email, service, status
         ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id
     ''', (
         marketing_exec_id,
         company_name,
@@ -696,7 +801,7 @@ def create_lead(marketing_exec_id: int, company_name: str, **kwargs) -> int:
         kwargs.get('service'),
         kwargs.get('status', 'Marketing')
     ))
-    lead_id = cur.fetchone()[0]
+    lead_id = cur.lastrowid
     total_fee = kwargs.get("total_fee")
     govt_fee = kwargs.get("govt_fee")
     professional_fee = kwargs.get("professional_fee")
@@ -714,10 +819,10 @@ def create_lead(marketing_exec_id: int, company_name: str, **kwargs) -> int:
                 professional_amount
             )
             VALUES (%s, %s, %s, %s, 0, 0, 0, 0)
-            ON CONFLICT (lead_id) DO UPDATE SET
-                total_amount = EXCLUDED.total_amount,
-                gov_fee = EXCLUDED.gov_fee,
-                professional_fee = EXCLUDED.professional_fee
+            ON DUPLICATE KEY UPDATE
+                total_amount = VALUES(total_amount),
+                gov_fee = VALUES(gov_fee),
+                professional_fee = VALUES(professional_fee)
             """,
             (lead_id, total_fee, govt_fee, professional_fee),
         )
@@ -807,7 +912,7 @@ def assign_to_accounts(lead_id: int, account_executive_id: int):
     cur.execute("""
         INSERT INTO payments (lead_id, account_executive)
         VALUES (%s, %s)
-        ON CONFLICT (lead_id) DO UPDATE SET account_executive = EXCLUDED.account_executive
+        ON DUPLICATE KEY UPDATE account_executive=VALUES(account_executive)
     """, (lead_id, account_executive_id))
 
     # Update lead stage
@@ -855,7 +960,7 @@ def assign_to_accounts_from_operations(lead_id: int, account_executive_id: int):
     cur.execute("""
         INSERT INTO payments (lead_id, account_executive)
         VALUES (%s, %s)
-        ON CONFLICT (lead_id) DO UPDATE SET account_executive = EXCLUDED.account_executive
+        ON DUPLICATE KEY UPDATE account_executive=VALUES(account_executive)
     """, (lead_id, account_executive_id))
 
     # Update lead stage
@@ -1182,7 +1287,7 @@ def create_default_admin():
         if existing_password == "admin123":
             cur.execute("UPDATE users SET password=%s WHERE username='admin'", (hashed_password,))
             conn.commit()
-            print("✅ Admin password updated to hashed admin123")
+            print("Admin password updated to hashed admin123")
         else:
             print("Admin already exists")
 
@@ -1193,9 +1298,8 @@ def create_default_admin():
     cur.execute("""
         INSERT INTO employees (name, email, phone, department, role)
         VALUES (%s, %s, %s, %s, %s)
-        RETURNING id
     """, ("Admin User", "admin@example.com", "9999999999", "admin", "admin"))
-    employee_id = cur.fetchone()[0]
+    employee_id = cur.lastrowid
 
     cur.execute("""
         INSERT INTO users (username, password, role, employee_id)
@@ -1205,7 +1309,7 @@ def create_default_admin():
     conn.commit()
     cur.close()
     conn.close()
-    print("✅ Admin created: admin / admin123")
+    print("Admin created: admin / admin123")
 # =========================================================
 # CUSTOM QUERIES
 # =========================================================
@@ -1338,7 +1442,7 @@ def update_payment_status(
     cursor.execute("""
         INSERT INTO payments (lead_id)
         VALUES (%s)
-        ON CONFLICT (lead_id) DO NOTHING
+        ON DUPLICATE KEY UPDATE lead_id = lead_id
     """, (lead_id,))
 
     # Update Govt Fee
@@ -1578,13 +1682,13 @@ def mark_attendance(employee_id: int, date: str, status: str, check_in_time: str
             INSERT INTO attendance
             (employee_id, date, status, check_in_time, check_out_time, working_hours, remarks, marked_by)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (employee_id, date) DO UPDATE SET
-            status = EXCLUDED.status,
-            check_in_time = EXCLUDED.check_in_time,
-            check_out_time = EXCLUDED.check_out_time,
-            working_hours = EXCLUDED.working_hours,
-            remarks = EXCLUDED.remarks,
-            marked_by = EXCLUDED.marked_by,
+            ON DUPLICATE KEY UPDATE
+            status = VALUES(status),
+            check_in_time = VALUES(check_in_time),
+            check_out_time = VALUES(check_out_time),
+            working_hours = VALUES(working_hours),
+            remarks = VALUES(remarks),
+            marked_by = VALUES(marked_by),
             updated_at = CURRENT_TIMESTAMP
         """, (employee_id, date, status, check_in_time, check_out_time, working_hours, remarks, marked_by))
 
@@ -1653,7 +1757,8 @@ def ensure_attendance_records_for_date(target_date: str, marked_by: int = None):
             cur2.execute("""
                 INSERT INTO attendance (employee_id, date, status, marked_by)
                 VALUES (%s, %s, %s, %s)
-                ON CONFLICT (employee_id, date) DO NOTHING
+                ON DUPLICATE KEY UPDATE
+                status = status
             """, (employee["id"], target_date, "absent", marked_by))
 
         conn.commit()
@@ -1701,10 +1806,10 @@ def upsert_employee_salary(employee_id: int, monthly_salary: float, effective_fr
         cur.execute("""
             INSERT INTO employee_salary_settings (employee_id, monthly_salary, effective_from, updated_by)
             VALUES (%s, %s, %s, %s)
-            ON CONFLICT (employee_id) DO UPDATE SET
-                monthly_salary = EXCLUDED.monthly_salary,
-                effective_from = EXCLUDED.effective_from,
-                updated_by = EXCLUDED.updated_by,
+            ON DUPLICATE KEY UPDATE
+                monthly_salary = VALUES(monthly_salary),
+                effective_from = VALUES(effective_from),
+                updated_by = VALUES(updated_by),
                 updated_at = CURRENT_TIMESTAMP
         """, (employee_id, monthly_salary, effective_from, updated_by))
         conn.commit()
@@ -1745,10 +1850,10 @@ def add_holiday(holiday_date: str, title: str, description: str = None, created_
         cur.execute("""
             INSERT INTO holidays (holiday_date, title, description, created_by)
             VALUES (%s, %s, %s, %s)
-            ON CONFLICT (holiday_date) DO UPDATE SET
-                title = EXCLUDED.title,
-                description = EXCLUDED.description,
-                created_by = EXCLUDED.created_by
+            ON DUPLICATE KEY UPDATE
+                title = VALUES(title),
+                description = VALUES(description),
+                created_by = VALUES(created_by)
         """, (holiday_date, title, description, created_by))
         conn.commit()
     except Exception as e:
@@ -1921,12 +2026,10 @@ def submit_leave_request(employee_id: int, leave_type: str, start_date: str, end
             INSERT INTO leave_requests
             (employee_id, leave_type, start_date, end_date, total_days, reason)
             VALUES (%s, %s, %s, %s, %s, %s)
-            RETURNING id
         """, (employee_id, leave_type, start_date, end_date, total_days, reason))
 
-        leave_request_id = cur.fetchone()[0]
         conn.commit()
-        return leave_request_id
+        return cur.lastrowid
     except Exception as e:
         conn.rollback()
         raise e
@@ -2148,13 +2251,13 @@ def save_user_credentials(employee_id: int, username: str, role: str, password_h
                 UPDATE users
                 SET username = %s, role = %s, password = %s, is_active = %s
                 WHERE id = %s
-            """, (username, role, password_hash, int(is_active), user_id))
+            """, (username, role, password_hash, bool(is_active), user_id))
         else:
             write_cur.execute("""
                 UPDATE users
                 SET username = %s, role = %s, is_active = %s
                 WHERE id = %s
-            """, (username, role, int(is_active), user_id))
+            """, (username, role, bool(is_active), user_id))
     else:
         if not password_hash:
             write_cur.close()
@@ -2164,7 +2267,7 @@ def save_user_credentials(employee_id: int, username: str, role: str, password_h
         write_cur.execute("""
             INSERT INTO users (username, password, role, employee_id, is_active)
             VALUES (%s, %s, %s, %s, %s)
-        """, (username, password_hash, role, employee_id, int(is_active)))
+        """, (username, password_hash, role, employee_id, bool(is_active)))
 
     conn.commit()
     write_cur.close()

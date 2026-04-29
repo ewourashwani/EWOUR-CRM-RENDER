@@ -234,6 +234,7 @@
       opacity: 1;
     }
   </style>
+  {% block extra_head %}{% endblock %}
 </head>
 <body>
 <div class="hr-shell">
@@ -391,5 +392,7 @@
     });
   });
 </script>
+{% include "ai_agent/popup_bot.html" %}
+{% block scripts %}{% endblock %}
 </body>
 </html>
