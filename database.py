@@ -71,6 +71,7 @@ def _translate_mysql_sql(query: str) -> str:
 
     upsert_targets = {
         "payments": "(lead_id)",
+        "operations": "(lead_id)",
         "attendance": "(employee_id, date)",
         "employee_salary_settings": "(employee_id)",
         "holidays": "(holiday_date)",
@@ -771,7 +772,15 @@ def get_employees_by_department(department: str) -> List[Dict]:
     """Get employees filtered by department."""
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute("SELECT id, name FROM employees WHERE department=%s", (department,))
+    cur.execute(
+        """
+        SELECT id, name
+        FROM employees
+        WHERE LOWER(department) = LOWER(%s)
+        ORDER BY name
+        """,
+        (department,),
+    )
     rows = fetchall_dict(cur)
     cur.close()
     conn.close()
@@ -842,6 +851,7 @@ def assign_to_operations(lead_id: int, operation_executive_id: int):
     cur.execute("""
         INSERT INTO operations (lead_id, operation_executive)
         VALUES (%s, %s)
+        ON DUPLICATE KEY UPDATE operation_executive=VALUES(operation_executive)
     """, (lead_id, operation_executive_id))
     cur.execute("UPDATE leads SET status='Assigned to Operations' WHERE id=%s", (lead_id,))
     conn.commit()
@@ -1153,7 +1163,10 @@ def get_department_dashboard(role: str, employee_id: Optional[int] = None) -> Li
     elif role == "marketing":
         cur.execute("""
             SELECT l.*, e.name as marketing_executive_name,
+                   e.name as created_by_name,
+                   o.operation_executive,
                    op.name as operation_executive_name,
+                   op.name as assigned_to_name,
                    o.file_status,
                    o.client_login,
                    o.client_password,
